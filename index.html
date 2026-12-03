@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WARUNG TRUNO - Login Google</title>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <style>
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #10101c;
+      color: #fff;
+      font-family: Arial, sans-serif;
+    }
+    main {
+      width: min(90%, 420px);
+      padding: 32px 24px;
+      box-sizing: border-box;
+      text-align: center;
+      background: #202035;
+      border: 1px solid #78602d;
+      border-radius: 18px;
+    }
+    h2 { color: #e8c56b; }
+    #status { margin-top: 20px; overflow-wrap: anywhere; }
+    #login { display: flex; justify-content: center; margin-top: 24px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h2>WARUNG TRUNO</h2>
+    <p>Pengujian Login Google</p>
+    <div id="login"></div>
+    <p id="status">Memuat layanan Google...</p>
+  </main>
+
+  <script>
+    const CLIENT_ID = '982021831705-bp1p6erb9tc1n0v2p1it3d9fbcgt51u1.apps.googleusercontent.com';
+
+    function status(message) {
+      document.getElementById('status').textContent = message;
+    }
+
+    function onCredential(response) {
+      if (!response || !response.credential) {
+        status('Token Google tidak diterima.');
+        return;
+      }
+
+      status('Token diterima. Mengirim untuk verifikasi...');
+
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = 'https://script.google.com/macros/s/AKfycbyivFr4_wFm8jXGzI5GdcHjx3s02PC54DbgRV7X7rAaEJg7ffQawZlITwbxZcRi6qlNmQ/exec';
+
+      const token = document.createElement('input');
+      token.type = 'hidden';
+      token.name = 'id_token';
+      token.value = response.credential;
+
+      form.appendChild(token);
+      document.body.appendChild(form);
+      form.submit();
+    }
+
+    function initializeGoogle() {
+      if (!window.google || !google.accounts || !google.accounts.id) {
+        setTimeout(initializeGoogle, 300);
+        return;
+      }
+
+      google.accounts.id.initialize({
+        client_id: CLIENT_ID,
+        callback: onCredential,
+        auto_select: false
+      });
+
+      google.accounts.id.renderButton(
+        document.getElementById('login'),
+        { theme: 'filled_black', size: 'large', shape: 'pill', text: 'signin_with', width: 280 }
+      );
+
+      status('Silakan pilih akun Google untuk pengujian.');
+    }
+
+    initializeGoogle();
+  </script>
+</body>
+</html>
