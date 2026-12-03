@@ -2160,38 +2160,7 @@ renderPage=function(){
 #view input::placeholder,#view textarea::placeholder{color:#b6a4d0}
 @media(max-width:560px){#modal{background:linear-gradient(145deg,#241a3b,#19142d)!important}}
 </style>
-<script id="v81-masterdata-newtab-and-theme-fixes">
-/* Tab baru membawa rute lewat query string agar tidak bergantung pada fragmen URL lama. */
-function openPageInNewTab(p){
- if(!canOpenPage(p)){alert('Akses tidak tersedia untuk role '+(currentAccount()?.role||'Viewer')+'.');return}
- try{const u=new URL(location.href);u.searchParams.set('wtpage',p);u.hash='';const w=window.open(u.href,'_blank');if(!w)alert('Tab baru diblokir browser. Izinkan pop-up untuk membuka halaman ini.');}
- catch(e){const base=location.href.split('#')[0];const sep=base.includes('?')?'&':'?';window.open(base+sep+'wtpage='+encodeURIComponent(p),'_blank');}
-}
-/* Normalisasi struktur database agar halaman Master Data tidak gagal dirender di tab baru
-   ketika file memakai database lama yang belum memiliki salah satu koleksi opsional. */
-function v81NormalizeDatabase(){
- db.products=Array.isArray(db.products)?db.products:[];
- db.materials=Array.isArray(db.materials)?db.materials:[];
- db.sales=Array.isArray(db.sales)?db.sales:[];
- db.purchases=Array.isArray(db.purchases)?db.purchases:[];
- db.variations=Array.isArray(db.variations)?db.variations:[];
- db.variationSales=Array.isArray(db.variationSales)?db.variationSales:[];
- db.accounts=Array.isArray(db.accounts)?db.accounts:[];
- db.settings=db.settings&&typeof db.settings==='object'?db.settings:{};
-}
-const v81OriginalStartApp=startApp;
-startApp=function(){v81NormalizeDatabase();return v81OriginalStartApp();};
-const v81OriginalRenderPage=renderPage;
-renderPage=function(){
- v81NormalizeDatabase();
- try{return v81OriginalRenderPage();}
- catch(err){
-  console.error('Gagal merender halaman '+page,err);
-  const v=document.getElementById('view');
-  if(v)v.innerHTML=`<div class="panel"><h3 style="color:#f6dda0">Halaman belum dapat ditampilkan</h3><p style="color:#eee3ff">Terjadi kendala saat memuat ${page==='products'?'Master Data':page}. Silakan muat ulang tab ini. Jika masih terjadi, kirimkan pesan error berikut kepada pengembang.</p><pre style="white-space:pre-wrap;color:#ffd8df;background:#2a1830;padding:12px;border-radius:8px">${String(err?.message||err)}</pre><button onclick="location.reload()">Muat Ulang Halaman</button></div>`;
- }
-};
-</script>
+
 <script id="WT_AUDIO_AND_PATH_VALIDATION_FIX_20261128">
 /* PROTECTED / ISOLATED PATCH: audio controls and suggested backup targets only. Core formulas/data systems untouched. */
 (function(){
