@@ -763,6 +763,7 @@ function saveDB(){
  if(a){db.currentUser=a.username;localStorage.setItem('wt_auth_session',a.username);localStorage.setItem('wt_database',JSON.stringify(db))}
  else {db.currentUser=null;localStorage.removeItem('wt_auth_session');localStorage.setItem('wt_database',JSON.stringify(db))}
  }catch(e){console.error('Session save failed',e)}
+ try{if(typeof wtCloudScheduleSave==='function')wtCloudScheduleSave()}catch(e){console.warn('Cloud sync queue:',e)}
 }
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function fmtDate(d){return new Date(d+'T00:00:00').toLocaleDateString('id-ID',{day:'2-digit',month:'short',year:'numeric'})}
@@ -2699,9 +2700,29 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
    if(!restorePending)status('Silakan pilih akun Google yang sudah diizinkan pemilik.');
  }
 
+ function cloudRequest(action, fields, callback){
+   const session=window.WT_GOOGLE_SESSION;
+   if(!session || !session.ticket){callback({ok:false,error:'Sesi Google belum aktif.'});return;}
+   const payload=Object.assign({ticket:session.ticket},fields||{});
+   postToAppsScript(action,payload,callback);
+ }
+
  window.WTCloudGoogle=Object.freeze({
    getToken:function(){return null;},
    getSession:function(){return window.WT_GOOGLE_SESSION||null;},
+   initializeCloud:function(rootKeys,callback){
+     const keys=(Array.isArray(rootKeys)?rootKeys:[]).filter(k=>k!=='accounts'&&k!=='currentUser');
+     cloudRequest('cloud_init',{keys_json:JSON.stringify(keys)},callback||function(){});
+   },
+   readModules:function(moduleIds,callback){
+     cloudRequest('cloud_read',{module_ids_json:JSON.stringify(moduleIds||['business'])},callback||function(){});
+   },
+   writeModules:function(modules,expectedRevision,mutationId,callback){
+     cloudRequest('cloud_write',{modules_json:JSON.stringify(modules||{}),expected_revision:String(expectedRevision),mutation_id:String(mutationId||'')},callback||function(){});
+   },
+   importInitialModules:function(modules,callback){cloudRequest('cloud_import_initial',{modules_json:JSON.stringify(modules||{})},callback||function(){});},
+   createCloudBackup:function(callback){cloudRequest('cloud_backup',{},callback||function(){});},
+   setAccessList:function(entries,callback){cloudRequest('cloud_access_set',{entries_json:JSON.stringify(entries||{})},callback||function(){});},
    clear:function(){
      try{localStorage.removeItem(TICKET_STORAGE_KEY);}catch(err){}
      if(window.WT_GOOGLE_SESSION_EXPIRY_TIMER)clearTimeout(window.WT_GOOGLE_SESSION_EXPIRY_TIMER);
@@ -2728,4 +2749,122 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
 })();
 </script>
 
+<script>
+/* WARUNG TRUNO CLOUD SYNC — staged integration
+ * PROTECTED: local accounts/currentUser, Google Gate, business formulas and local save behavior.
+ * Remote writes are queued only after explicit owner initialization/import or successful cloud read.
+ * Revision conflicts stop writes; no automatic overwrite/merge is attempted.
+ */
+(function(){
+ 'use strict';
+ let cloudReady=false, cloudWritable=false, cloudApplying=false, cloudRevision=null, cloudBusy=false, cloudConflict=false, cloudDirty=false, cloudTimer=null, cloudPanel=null;
+ function cloudRootKeys(){return Object.keys(db||{}).filter(k=>k!=='accounts'&&k!=='currentUser');}
+ function cloudSnapshot(){
+  const out={}; cloudRootKeys().forEach(k=>{out[k]=db[k]});
+  try{out.poSuppliers=JSON.parse(localStorage.getItem('wartru_po_suppliers')||'[]')}catch(e){out.poSuppliers=[]}
+  try{out.poDisplayDividers=JSON.parse(localStorage.getItem('wartru_po_display_dividers')||'{}')}catch(e){out.poDisplayDividers={}}
+  return {business:out};
+ }
+ function cloudSetStatus(message,isError){const el=document.getElementById('wtCloudSyncStatus');if(el){el.textContent=message;el.style.color=isError?'#ff8d8d':'#f3d98b';}}
+ function cloudShowPanel(){
+  if(cloudPanel)return;
+  cloudPanel=document.createElement('div');cloudPanel.id='wtCloudSyncPanel';
+  cloudPanel.style.cssText='position:fixed;right:18px;bottom:18px;z-index:99999;width:min(390px,calc(100vw - 36px));padding:14px;border:1px solid rgba(224,190,105,.7);border-radius:14px;background:rgba(17,14,31,.97);color:#fff;box-shadow:0 8px 32px #0009;font:13px/1.45 Arial,sans-serif';
+  cloudPanel.innerHTML='<div style="font-weight:700;color:#f3d98b;margin-bottom:6px">☁️ DATABASE GOOGLE DRIVE</div><div id="wtCloudSyncStatus" style="margin-bottom:10px">Memeriksa database pusat…</div><div style="display:flex;gap:7px;flex-wrap:wrap"><button id="wtCloudConnectBtn" type="button" style="padding:8px 11px;border:0;border-radius:8px;background:#b99543;color:#160f20;font-weight:700;cursor:pointer">Hubungkan / Migrasi Awal</button><button id="wtCloudRefreshBtn" type="button" style="padding:8px 11px;border:1px solid #9c8bb8;border-radius:8px;background:#332849;color:#fff;cursor:pointer">Ambil Data Pusat</button><button id="wtCloudAccessBtn" type="button" style="padding:8px 11px;border:1px solid #d6b96d;border-radius:8px;background:#47391f;color:#fff;cursor:pointer">Atur Akses Karyawan</button><button id="wtCloudBackupBtn" type="button" style="padding:8px 11px;border:1px solid #9c8bb8;border-radius:8px;background:#332849;color:#fff;cursor:pointer">Backup Drive</button><button id="wtCloudHideBtn" type="button" style="padding:8px 11px;border:1px solid #777;border-radius:8px;background:#292431;color:#fff;cursor:pointer">Tutup</button></div><div style="font-size:11px;color:#bdb4c9;margin-top:8px">Akun lokal dan sesi login perangkat tidak dikirim ke Google Drive. Konflik revisi menghentikan penyimpanan agar data tidak tertimpa.</div>';
+  document.body.appendChild(cloudPanel);
+  document.getElementById('wtCloudConnectBtn').addEventListener('click',cloudInitializeAndMigrate);
+  document.getElementById('wtCloudRefreshBtn').addEventListener('click',cloudPull);
+  document.getElementById('wtCloudHideBtn').addEventListener('click',()=>{cloudPanel.remove();cloudPanel=null});
+  document.getElementById('wtCloudAccessBtn').addEventListener('click',cloudConfigureAccess);
+  document.getElementById('wtCloudBackupBtn').addEventListener('click',cloudMakeBackup);
+  const isOwner=String((window.WT_GOOGLE_SESSION&&window.WT_GOOGLE_SESSION.role)||'').toLowerCase()==='owner';
+  document.getElementById('wtCloudAccessBtn').style.display=isOwner?'inline-block':'none';
+  document.getElementById('wtCloudBackupBtn').style.display=isOwner?'inline-block':'none';
+ }
+ function cloudError(r){return r&&r.error?r.error:'Server Google Drive tidak memberikan jawaban.';}
+ function cloudConfigureAccess(){
+  if(String((window.WT_GOOGLE_SESSION&&window.WT_GOOGLE_SESSION.role)||'').toLowerCase()!=='owner'){cloudSetStatus('Pengaturan akses hanya untuk Owner.',true);return;}
+  const sample='[\n  {"email":"karyawan1@gmail.com","role":"Karyawan","permissions":["business.read","business.write"],"active":true}\n]';
+  const raw=prompt('Masukkan daftar karyawan dalam format JSON. Gunakan business.read dan business.write sesuai kebutuhan. Daftar ini menggantikan daftar karyawan sebelumnya; akun Owner tetap dipertahankan.\n\nContoh:\n'+sample,'[]');
+  if(raw===null)return;let arr;try{arr=JSON.parse(raw);}catch(e){cloudSetStatus('JSON tidak valid: '+e.message,true);return;}
+  if(!Array.isArray(arr)){cloudSetStatus('Format harus berupa array JSON.',true);return;}
+  const entries={};for(const item of arr){if(!item||typeof item!=='object'||!item.email){cloudSetStatus('Setiap entri wajib memiliki email.',true);return;}const email=String(item.email).trim().toLowerCase();if(entries[email]){cloudSetStatus('Email ganda: '+email,true);return;}entries[email]={role:item.role||'Karyawan',permissions:Array.isArray(item.permissions)?item.permissions:[],active:item.active!==false};}
+  cloudSetStatus('Menyimpan izin karyawan…');WTCloudGoogle.setAccessList(entries,function(r){if(!r||!r.ok){cloudSetStatus(cloudError(r),true);return;}cloudSetStatus('Daftar akses disimpan. '+r.accountCount+' akun karyawan terdaftar. Perubahan berlaku saat validasi tiket berikutnya.');});
+ }
+ function cloudMakeBackup(){if(String((window.WT_GOOGLE_SESSION&&window.WT_GOOGLE_SESSION.role)||'').toLowerCase()!=='owner'){cloudSetStatus('Backup Drive hanya untuk Owner.',true);return;}cloudSetStatus('Membuat salinan backup di Google Drive…');WTCloudGoogle.createCloudBackup(function(r){if(!r||!r.ok){cloudSetStatus(cloudError(r),true);return;}cloudSetStatus('Backup berhasil dibuat di Google Drive: '+r.fileName);});}
+ function cloudInitializeAndMigrate(){
+  if(cloudBusy)return;cloudBusy=true;cloudShowPanel();cloudSetStatus('Menyiapkan database pusat dan memeriksa isinya…');
+  const keys=cloudRootKeys().concat(['poSuppliers','poDisplayDividers']);
+  WTCloudGoogle.initializeCloud(keys,function(init){
+   if(!init||!init.ok){cloudBusy=false;cloudSetStatus(cloudError(init),true);return;}
+   cloudSetStatus(init.created?'Database pusat dibuat. Memeriksa data…':'Database pusat sudah ada. Memeriksa data…');
+   WTCloudGoogle.readModules(['business'],function(read){
+    if(!read||!read.ok){cloudBusy=false;cloudSetStatus(cloudError(read),true);return;}
+    const remote=(read.modules&&read.modules.business)||{};
+    const hasRemote=Object.keys(remote).some(k=>remote[k]!==null&&remote[k]!==undefined);
+    if(hasRemote){cloudBusy=false;cloudRevision=Number(read.revision);cloudConflict=false;cloudWritable=Array.isArray(read.writableModules)&&read.writableModules.indexOf('business')>=0;cloudApplyRemote(remote);cloudReady=true;cloudSetStatus(cloudWritable?'Terhubung. Data pusat dimuat · revisi '+cloudRevision+'.':'Terhubung dalam mode baca saja · revisi '+cloudRevision+'.');return;}
+    WTCloudGoogle.importInitialModules(cloudSnapshot(),function(imported){
+     cloudBusy=false;
+     if(!imported||!imported.ok){cloudSetStatus(cloudError(imported),true);return;}
+     cloudRevision=Number(imported.revision);cloudConflict=false;cloudReady=true;
+     cloudSetStatus('Migrasi awal berhasil. Data perangkat ini sudah disalin ke Google Drive · revisi '+cloudRevision+'.');
+    });
+   });
+  });
+ }
+ function cloudApplyRemote(remote){
+  cloudApplying=true;
+  try{
+   Object.keys(remote).forEach(k=>{
+    if(k==='accounts'||k==='currentUser'||remote[k]===null||remote[k]===undefined)return;
+    if(k==='poSuppliers'){localStorage.setItem('wartru_po_suppliers',JSON.stringify(remote[k]));return;}
+    if(k==='poDisplayDividers'){localStorage.setItem('wartru_po_display_dividers',JSON.stringify(remote[k]));return;}
+    db[k]=remote[k];
+   });
+   saveDB();
+   if(typeof renderPage==='function')renderPage();
+  }catch(e){console.error('Cloud apply failed',e);cloudSetStatus('Data pusat gagal diterapkan: '+(e.message||e),true);}
+  finally{cloudApplying=false;}
+ }
+ function cloudPull(){
+  if(cloudBusy)return;cloudBusy=true;cloudShowPanel();cloudSetStatus('Mengambil data terbaru dari Google Drive…');
+  WTCloudGoogle.readModules(['business'],function(read){
+   cloudBusy=false;
+   if(!read||!read.ok){cloudSetStatus(cloudError(read),true);return;}
+   const remote=(read.modules&&read.modules.business)||{};
+   if(!Object.keys(remote).some(k=>remote[k]!==null&&remote[k]!==undefined)){cloudSetStatus('Database pusat masih kosong. Pemilik perlu menjalankan migrasi awal.',true);return;}
+   cloudRevision=Number(read.revision);cloudConflict=false;cloudWritable=Array.isArray(read.writableModules)&&read.writableModules.indexOf('business')>=0;cloudReady=true;cloudApplyRemote(remote);
+   cloudSetStatus(cloudWritable?'Data pusat berhasil dimuat · revisi '+cloudRevision+'.':'Data pusat dimuat dalam mode baca saja · revisi '+cloudRevision+'.');
+  });
+ }
+ function wtCloudScheduleSave(){
+  if(!cloudReady||!cloudWritable||cloudApplying||cloudConflict||!window.WTCloudGoogle||!window.WTCloudGoogle.getSession())return;
+  cloudDirty=true;
+  if(cloudTimer)clearTimeout(cloudTimer);cloudTimer=setTimeout(cloudPush,1200);
+ }
+ function cloudPush(){
+  if(!cloudReady||!cloudWritable||cloudApplying||cloudConflict||cloudRevision===null)return;
+  if(cloudBusy){cloudDirty=true;return;}
+  if(!cloudDirty)return;
+  cloudDirty=false;cloudBusy=true;const mutation='wt-'+Date.now()+'-'+Math.random().toString(16).slice(2);
+  WTCloudGoogle.writeModules(cloudSnapshot(),cloudRevision,mutation,function(result){
+   cloudBusy=false;
+   if(!result||!result.ok){
+    if(result&&result.conflict){cloudConflict=true;cloudDirty=false;cloudSetStatus('KONFLIK DATA: ada perubahan dari perangkat lain. Penyimpanan otomatis dihentikan. Ambil data pusat setelah memastikan perubahan lokal aman.',true);}
+    else {cloudDirty=true;cloudSetStatus(cloudError(result),true);}
+    return;
+   }
+   cloudRevision=Number(result.revision);cloudSetStatus('Tersinkron ke Google Drive · revisi '+cloudRevision+'.');
+   if(cloudDirty&&!cloudConflict){if(cloudTimer)clearTimeout(cloudTimer);cloudTimer=setTimeout(cloudPush,500);}
+  });
+ }
+ window.wtCloudScheduleSave=wtCloudScheduleSave;
+ window.addEventListener('wt-google-authenticated',function(){
+  cloudShowPanel();const role=(window.WT_GOOGLE_SESSION&&window.WT_GOOGLE_SESSION.role)||'';
+  if(String(role).toLowerCase()==='owner')cloudSetStatus('Google terverifikasi sebagai Owner. Klik “Hubungkan / Migrasi Awal” untuk membuat atau memuat database pusat.');
+  else cloudSetStatus('Google terverifikasi. Menunggu izin baca/tulis database dari pemilik.');
+  cloudPull();
+ });
+})();
+</script>
 </body></html>
