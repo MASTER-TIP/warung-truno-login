@@ -2612,9 +2612,14 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
    }
 
    window.addEventListener('message',onMessage);
+   // Migrasi akun melakukan hashing berulang untuk setiap akun. Beri waktu
+   // khusus hingga 5 menit; permintaan lain tetap memakai batas 30 detik.
+   const requestTimeout=action==='local_migrate'?300000:30000;
    timeoutId=setTimeout(function(){
-     finish({ok:false,error:'Server keamanan tidak memberikan balasan. Periksa URL Web App dan deployment Apps Script.'});
-   },30000);
+     finish({ok:false,error:action==='local_migrate'
+       ?'Proses migrasi belum memberikan balasan setelah 5 menit. Jangan ulangi migrasi sebelum memeriksa status akun di server.'
+       :'Server keamanan tidak memberikan balasan. Periksa URL Web App dan deployment Apps Script.'});
+   },requestTimeout);
 
    // Daftarkan browsing context iframe sebelum form diarahkan ke sana.
    document.body.appendChild(frame);
