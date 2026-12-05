@@ -2714,9 +2714,11 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
 
  function cloudRequest(action, fields, callback){
    const session=window.WT_GOOGLE_SESSION;
-   if(!session || !session.ticket){callback({ok:false,error:'Sesi Google belum aktif.'});return;}
-   const payload=Object.assign({ticket:session.ticket},fields||{});
-   postToAppsScript(action,payload,callback);
+   if(!session || !session.ticket){callback({ok:false,error:'Sesi akun lokal belum aktif.'});return;}
+   // PROTECTED AUTH: local sessions travel in a distinct field and are validated
+   // server-side on every request. A local token is never treated as a Google ticket.
+   const auth=session.local===true?{local_token:String(session.ticket)}:{ticket:String(session.ticket)};
+   postToAppsScript(action,Object.assign(auth,fields||{}),callback);
  }
 
  window.WTCloudGoogle=Object.freeze({
@@ -2779,10 +2781,11 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
  */
 (function(){
  'use strict';
- let cloudReady=false, cloudWritable=false, cloudApplying=false, cloudRevision=null, cloudBusy=false, cloudConflict=false, cloudDirty=false, cloudTimer=null, cloudPanel=null, cloudSessionGeneration=0;
+ let cloudReady=false, cloudWritable=false, cloudApplying=false, cloudRevision=null, cloudBusy=false, cloudConflict=false, cloudDirty=false, cloudTimer=null, cloudPanel=null, cloudSessionGeneration=0, cloudPollTimer=null, cloudLastUserActivity=Date.now();
  function cloudResetSession(){
   cloudSessionGeneration++;cloudReady=false;cloudWritable=false;cloudApplying=false;cloudRevision=null;cloudBusy=false;cloudConflict=false;cloudDirty=false;
   if(cloudTimer){clearTimeout(cloudTimer);cloudTimer=null;}
+  if(cloudPollTimer){clearInterval(cloudPollTimer);cloudPollTimer=null;}
   if(cloudPanel){cloudPanel.remove();cloudPanel=null;}
  }
  function cloudRootKeys(){return Object.keys(db||{}).filter(k=>k!=='accounts'&&k!=='currentUser');}
@@ -2804,14 +2807,21 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
  function cloudSetStatus(message,isError){const el=document.getElementById('wtCloudSyncStatus');if(el){el.textContent=message;el.style.color=isError?'#ff8d8d':'#f3d98b';}}
  function cloudShowPanel(){
   if(cloudPanel)return;
+  const role=cloudGoogleRole(),owner=role==='owner';
   cloudPanel=document.createElement('div');cloudPanel.id='wtCloudSyncPanel';
   cloudPanel.style.cssText='position:fixed;right:18px;bottom:18px;z-index:99999;width:min(390px,calc(100vw - 36px));padding:14px;border:1px solid rgba(224,190,105,.7);border-radius:14px;background:rgba(17,14,31,.97);color:#fff;box-shadow:0 8px 32px #0009;font:13px/1.45 Arial,sans-serif';
-  cloudPanel.innerHTML='<div style="font-weight:700;color:#f3d98b;margin-bottom:6px">☁️ DATABASE GOOGLE DRIVE</div><div id="wtCloudSyncStatus" style="margin-bottom:10px">Memeriksa database pusat…</div><div style="display:flex;gap:7px;flex-wrap:wrap"><button id="wtCloudRefreshBtn" type="button" style="padding:8px 11px;border:1px solid #9c8bb8;border-radius:8px;background:#332849;color:#fff;cursor:pointer">Ambil Data Pusat</button><button id="wtCloudBackupBtn" type="button" style="padding:8px 11px;border:1px solid #9c8bb8;border-radius:8px;background:#332849;color:#fff;cursor:pointer">Backup Drive</button><button id="wtCloudHideBtn" type="button" style="padding:8px 11px;border:1px solid #777;border-radius:8px;background:#292431;color:#fff;cursor:pointer">Tutup</button></div><div style="font-size:11px;color:#bdb4c9;margin-top:8px">Sinkronisasi memakai sesi akun lokal. Database pusat yang sudah ada tidak akan diinisialisasi atau diimpor ulang.</div>';
-  document.body.appendChild(cloudPanel);
-  document.getElementById('wtCloudRefreshBtn').addEventListener('click',cloudPull);
-  document.getElementById('wtCloudHideBtn').addEventListener('click',()=>{cloudPanel.remove();cloudPanel=null});
-  document.getElementById('wtCloudBackupBtn').addEventListener('click',cloudMakeBackup);
-  document.getElementById('wtCloudBackupBtn').style.display=cloudGoogleRole()==='owner'?'inline-block':'none';
+  if(owner){
+   cloudPanel.innerHTML='<div style="font-weight:700;color:#f3d98b;margin-bottom:6px">☁️ DATABASE GOOGLE DRIVE</div><div id="wtCloudSyncStatus" style="margin-bottom:10px">Memeriksa database pusat…</div><div style="display:flex;gap:7px;flex-wrap:wrap"><button id="wtCloudRefreshBtn" type="button" style="padding:8px 11px;border:1px solid #9c8bb8;border-radius:8px;background:#332849;color:#fff;cursor:pointer">Ambil Data Pusat</button><button id="wtCloudBackupBtn" type="button" style="padding:8px 11px;border:1px solid #9c8bb8;border-radius:8px;background:#332849;color:#fff;cursor:pointer">Backup Drive</button><button id="wtCloudHideBtn" type="button" style="padding:8px 11px;border:1px solid #777;border-radius:8px;background:#292431;color:#fff;cursor:pointer">Tutup</button></div><div style="font-size:11px;color:#bdb4c9;margin-top:8px">Pengelolaan database dan backup khusus Owner.</div>';
+   document.body.appendChild(cloudPanel);
+   document.getElementById('wtCloudRefreshBtn').addEventListener('click',cloudPull);
+   document.getElementById('wtCloudHideBtn').addEventListener('click',()=>{cloudPanel.remove();cloudPanel=null});
+   document.getElementById('wtCloudBackupBtn').addEventListener('click',cloudMakeBackup);
+  } else {
+   const label=role==='admin'?'Admin':'Viewer';
+   cloudPanel.innerHTML='<div style="font-weight:700;color:#f3d98b;margin-bottom:6px">☁️ STATUS SINKRONISASI</div><div id="wtCloudSyncStatus" style="margin-bottom:10px">Akun lokal: '+label+' · menyiapkan sinkronisasi latar belakang…</div><div style="font-size:11px;color:#bdb4c9;margin-bottom:10px">Akun lokal WARUNG TRUNO. Sinkronisasi berjalan otomatis melalui server. Fitur migrasi, pengambilan data pusat, dan pengaturan database tidak tersedia pada akun ini.</div><div style="display:flex;justify-content:flex-end"><button id="wtCloudHideBtn" type="button" style="padding:7px 13px;border:1px solid #777;border-radius:8px;background:#292431;color:#fff;cursor:pointer">Tutup</button></div>';
+   document.body.appendChild(cloudPanel);
+   document.getElementById('wtCloudHideBtn').addEventListener('click',()=>{cloudPanel.remove();cloudPanel=null});
+  }
  }
  function cloudError(r){return r&&r.error?r.error:'Server Google Drive tidak memberikan jawaban.';}
  function cloudConfigureAccess(){
@@ -2893,7 +2903,7 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
      window.WT_CLOUD_DASHBOARD_SUMMARY=summary;
      cloudRevision=Number(read.revision);cloudConflict=false;cloudReady=true;cloudWritable=false;
      if(typeof renderPage==='function')renderPage();
-     cloudSetStatus('Dashboard berhasil dimuat · revisi '+cloudRevision+' · mode lihat saja.');
+     cloudSetStatus('Tersinkron ke Google Drive/server · akun lokal Viewer · revisi '+cloudRevision+'.');
     });
     return;
    }
@@ -2904,10 +2914,32 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
     if(!read||!read.ok){cloudSetStatus(cloudError(read),true);return;}
     const remote=(read.modules&&read.modules.business)||{};
     if(!Object.keys(remote).some(k=>remote[k]!==null&&remote[k]!==undefined)){cloudSetStatus('Database pusat masih kosong. Owner perlu menjalankan persiapan database.');return;}
-    window.WT_CLOUD_DASHBOARD_SUMMARY=read.modules&&read.modules.dashboard&&read.modules.dashboard.summary||null;
-    cloudRevision=Number(read.revision);cloudConflict=false;cloudWritable=Array.isArray(read.writableModules)&&read.writableModules.indexOf('business')>=0&&read.writableModules.indexOf('dashboard')>=0;cloudReady=true;
+    const dashboardSummary=read.modules&&read.modules.dashboard&&read.modules.dashboard.summary||null;
+    window.WT_CLOUD_DASHBOARD_SUMMARY=dashboardSummary;
+    cloudRevision=Number(read.revision);cloudConflict=false;
+    const writableModules=Array.isArray(read.writableModules)?read.writableModules:[];
+    cloudWritable=writableModules.indexOf('business')>=0&&writableModules.indexOf('dashboard')>=0;
+    cloudReady=true;
     cloudApplyRemote(remote);
-    cloudSetStatus(cloudWritable?'Data pusat berhasil dimuat · revisi '+cloudRevision+'.':'Data pusat dimuat dalam mode baca saja · revisi '+cloudRevision+'.');
+    if(!dashboardSummary){
+     if(!cloudWritable){
+      cloudSetStatus('Data pusat terbaca, tetapi ringkasan Dashboard belum tersedia dan akun ini tidak memiliki izin menyiapkannya.',true);
+      return;
+     }
+     cloudSetStatus('Menyiapkan ringkasan Dashboard dari data pusat yang sudah dibaca…');
+     cloudBusy=true;
+     cloudPublishDashboard(cloudRevision,function(published){
+      if(generation!==cloudSessionGeneration)return;
+      cloudBusy=false;
+      if(!published||!published.ok){cloudReady=true;cloudWritable=false;if(published&&published.conflict)cloudConflict=true;cloudSetStatus('Data operasional terbaca, tetapi ringkasan Dashboard gagal disiapkan: '+cloudError(published),true);return;}
+      window.WT_CLOUD_DASHBOARD_SUMMARY=cloudDashboardSnapshot();
+      cloudReady=true;cloudWritable=true;
+      cloudSetStatus('Tersinkron ke Google Drive/server · akun lokal '+(role==='owner'?'Owner':'Admin')+' · ringkasan Dashboard tersedia · revisi '+cloudRevision+'.');
+      if(cloudDirty&&!cloudConflict){if(cloudTimer)clearTimeout(cloudTimer);cloudTimer=setTimeout(cloudPush,500);}
+     });
+     return;
+    }
+    cloudSetStatus(cloudWritable?'Tersinkron ke Google Drive/server · akun lokal '+(role==='owner'?'Owner':'Admin')+' · revisi '+cloudRevision+'.':'Data pusat dimuat dalam mode baca saja · revisi '+cloudRevision+'.');
    });
   }
  function wtCloudScheduleSave(){
@@ -2925,7 +2957,7 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
    cloudBusy=false;
    if(!result||!result.ok){
     if(result&&result.conflict){cloudConflict=true;cloudDirty=false;cloudSetStatus('KONFLIK DATA: ada perubahan dari perangkat lain. Penyimpanan otomatis dihentikan. Ambil data pusat setelah memastikan perubahan lokal aman.',true);}
-    else {cloudDirty=true;cloudSetStatus(cloudError(result),true);}
+    else {cloudDirty=true;cloudSetStatus(cloudError(result),true);if(window.WT_GOOGLE_SESSION&&window.WT_GOOGLE_SESSION.local===true){if(cloudTimer)clearTimeout(cloudTimer);cloudTimer=setTimeout(cloudPush,5000);}}
     return;
    }
    cloudRevision=Number(result.revision);cloudSetStatus('Tersinkron ke Google Drive · revisi '+cloudRevision+'.');
@@ -2934,6 +2966,7 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
  }
  window.wtCloudScheduleSave=wtCloudScheduleSave;
  window.addEventListener('wt-local-logout',cloudResetSession);
+ ['pointerdown','keydown','touchstart'].forEach(function(type){document.addEventListener(type,function(){cloudLastUserActivity=Date.now();},{passive:true});});
  window.addEventListener('wt-google-authenticated',function(){
   cloudResetSession();
   const session=window.WT_GOOGLE_SESSION;
@@ -2941,8 +2974,21 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
   if(!session||session.local!==true)return;
   cloudShowPanel();const role=session.role||'';
   if(String(role).toLowerCase()==='owner')cloudSetStatus('Sesi lokal Owner aktif. Sinkronisasi database pusat tersedia.');
-  else cloudSetStatus('Sesi lokal aktif. Hak akses mengikuti role akun.');
+  else cloudSetStatus('Akun lokal '+(String(role).toLowerCase()==='admin'?'Admin':'Viewer')+' · sinkronisasi otomatis sedang disiapkan.');
   cloudPull();
+  // Admin refreshes operational data only when no local save is pending; Viewer
+  // refreshes the aggregate Dashboard projection only. Neither role gets manual controls.
+  if(String(role).toLowerCase()!=='owner'){
+   if(cloudPollTimer)clearInterval(cloudPollTimer);
+   cloudPollTimer=setInterval(function(){
+    if(cloudBusy||cloudDirty||cloudApplying||cloudConflict)return;
+    // Do not replace Admin's in-progress form or active work with a background pull.
+    const active=document.activeElement;
+    const editing=!!(active&&active.matches&&active.matches('input,textarea,select,[contenteditable="true"]'));
+    if(String(role).toLowerCase()==='admin'&&(editing||Date.now()-cloudLastUserActivity<45000))return;
+    cloudPull();
+   },60000);
+  }
  });
 })();
 </script>
@@ -2964,7 +3010,7 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
  };
  function dashboardOnlyHTML(){
   const s=window.WT_CLOUD_DASHBOARD_SUMMARY;
-  if(!s)return '<div class="page-head"><div><h3>Dashboard</h3><p>Mode Karyawan · hanya melihat ringkasan usaha.</p></div></div><div class="panel"><h4>Ringkasan belum tersedia</h4><p>Dashboard pusat belum disiapkan oleh Owner. Silakan hubungi Owner untuk menyiapkan ringkasan.</p></div>';
+  if(!s)return '<div class="page-head"><div><h3>Dashboard</h3><p>Mode Viewer · hanya melihat ringkasan usaha.</p></div></div><div class="panel"><h4>Ringkasan belum tersedia</h4><p>Dashboard pusat belum disiapkan oleh Owner. Silakan hubungi Owner untuk menyiapkan ringkasan.</p></div>';
   const moneyValue=n=>typeof money==='function'?money(Number(n)||0):'Rp '+(Number(n)||0).toLocaleString('id-ID');
   const cards=[
    ['Grandtotal Omzet',moneyValue(s.grandtotalOmzet),'Penjualan reguler + variasi'],
@@ -2976,7 +3022,7 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
    ['Total Produk',Number(s.totalProduk||0).toLocaleString('id-ID'),'Jumlah produk Master Data'],
    ['Transaksi Penjualan',Number(s.jumlahTransaksi||0).toLocaleString('id-ID'),'Jumlah transaksi pada periode dashboard']
   ];
-  return '<div class="page-head"><div><h3>Dashboard</h3><p class="wt-dashboard-subtitle">Ringkasan usaha · akses Karyawan hanya lihat, tanpa data transaksi atau pengaturan.</p></div></div><div class="cards dashboard-stats">'+cards.map(c=>'<div class="stat"><div class="label">'+c[0]+'</div><div class="value">'+c[1]+'</div><div class="sub">'+c[2]+'</div></div>').join('')+'</div><div class="panel" style="margin-top:18px"><h4>Informasi Akses</h4><p>Anda masuk sebagai Karyawan. Data detail penjualan, pembelian, Master Data, pengaturan, dan backup tidak dibagikan ke akun ini.</p><small>Ringkasan terakhir diperbarui: '+(s.updatedAt?new Date(s.updatedAt).toLocaleString('id-ID'):'-')+'</small></div>';
+  return '<div class="page-head"><div><h3>Dashboard</h3><p class="wt-dashboard-subtitle">Ringkasan usaha · akses Viewer hanya lihat, tanpa data transaksi atau pengaturan.</p></div></div><div class="cards dashboard-stats">'+cards.map(c=>'<div class="stat"><div class="label">'+c[0]+'</div><div class="value">'+c[1]+'</div><div class="sub">'+c[2]+'</div></div>').join('')+'</div><div class="panel" style="margin-top:18px"><h4>Informasi Akses</h4><p>Anda masuk sebagai Viewer. Data detail penjualan, pembelian, Master Data, pengaturan, dan backup tidak dibagikan ke akun ini.</p><small>Ringkasan terakhir diperbarui: '+(s.updatedAt?new Date(s.updatedAt).toLocaleString('id-ID'):'-')+'</small></div>';
  }
  const priorDashboardHTML=window.dashboardHTML;
  window.dashboardHTML=function(){return window.currentRole()==='viewer'?dashboardOnlyHTML():priorDashboardHTML.apply(this,arguments)};
@@ -2985,7 +3031,7 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
  const priorBackupMonitor=window.startAutoBackupMonitor;
  if(typeof priorBackupMonitor==='function')window.startAutoBackupMonitor=function(){if(window.currentRole()!=='owner')return;return priorBackupMonitor.apply(this,arguments)};
  const priorStartApp=window.startApp;
- if(typeof priorStartApp==='function')window.startApp=function(){const result=priorStartApp.apply(this,arguments);const role=window.currentRole(),session=window.WT_GOOGLE_SESSION;const label=role==='owner'?'Owner':role==='admin'?'Admin':'Karyawan';const user=typeof currentAccount==='function'?currentAccount()?.username||'':'';const el=document.getElementById('userLabel');if(el)el.textContent=label+(user?' • '+user:'');const launcher=document.getElementById('assistantLauncher');if(launcher)launcher.style.display=role==='viewer'?'none':'block';return result};
+ if(typeof priorStartApp==='function')window.startApp=function(){const result=priorStartApp.apply(this,arguments);const role=window.currentRole(),session=window.WT_GOOGLE_SESSION;const label=role==='owner'?'Owner':role==='admin'?'Admin':'Viewer';const user=typeof currentAccount==='function'?currentAccount()?.username||'':'';const el=document.getElementById('userLabel');if(el)el.textContent=label+(user?' • '+user:'');const launcher=document.getElementById('assistantLauncher');if(launcher)launcher.style.display=role==='viewer'?'none':'block';return result};
 })();
 </script>
 
@@ -3024,7 +3070,7 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
      box.querySelector('#wtShowGoogleMigration').onclick=function(){const gate=document.getElementById('wtGoogleAccessGate');if(gate){gate.style.display='flex';const st=document.getElementById('wtGoogleGateStatus');if(st)st.textContent='Verifikasi Google hanya untuk migrasi akun satu kali.';}};
      box.querySelector('#wtRunMigration').onclick=function(){
        const gs=window.WT_GOOGLE_SESSION;
-       if(!gs||!gs.ticket||!gs.email||String(gs.role).toLowerCase()!=='owner'){msg('Verifikasi Google dengan akun Owner terlebih dahulu.');return;}
+       if(!gs||gs.local===true||!gs.ticket||!gs.email||String(gs.role).toLowerCase()!=='owner'){msg('Verifikasi Google dengan akun Owner terlebih dahulu.');return;}
        const accounts=(Array.isArray(db.accounts)?db.accounts:[]).map(a=>({username:a.username,password:a.password,role:a.role,question:a.question,answer:a.answer}));
        if(!accounts.length){msg('Tidak ada akun lokal yang dapat dimigrasikan.');return;}
        const b=this;b.disabled=true;b.textContent='Memproses migrasi…';
@@ -3033,7 +3079,7 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
    }
    const box=document.getElementById('wtLocalMigrationBox');
    const gs=window.WT_GOOGLE_SESSION;
-   if(box&&gs&&gs.ticket&&gs.email&&String(gs.role).toLowerCase()==='owner'){
+   if(box&&gs&&gs.local!==true&&gs.ticket&&gs.email&&String(gs.role).toLowerCase()==='owner'){
      const run=box.querySelector('#wtRunMigration');run.style.display='inline-block';
      box.querySelector('#wtMigrationInfo').textContent='Google Owner terverifikasi. Memeriksa status migrasi akun…';
      WTCloudGoogle.localStatus(gs.ticket,function(st){if(!st||!st.ok)return;if(st.migrated){run.style.display='none';(db.accounts||[]).forEach(a=>{delete a.password;delete a.answer;});try{localStorage.setItem('wt_database',JSON.stringify(db));}catch(e){}box.querySelector('#wtMigrationInfo').textContent='Migrasi sudah selesai sebelumnya ('+st.accountCount+' akun). Google tidak diperlukan untuk login harian.';}else{run.style.display='inline-block';box.querySelector('#wtMigrationInfo').textContent='Google Owner terverifikasi. Jalankan migrasi satu kali dari akun lokal pada browser ini.';}});
@@ -3049,7 +3095,7 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
    });
  };
  // Self-registration and recovery remain disabled until Owner-managed server account workflows are deployed.
- window.registerAccount=function(e){e.preventDefault();const f=new FormData(e.target),data={username:String(f.get('username')||''),password:String(f.get('password')||''),question:String(f.get('question')||''),answer:String(f.get('answer')||'')};WTCloudGoogle.localRegister(data,function(r){if(!r||!r.ok){msg(r&&r.error||'Pendaftaran gagal.');return;}db.accounts=Array.isArray(db.accounts)?db.accounts:[];db.accounts.push({username:data.username,role:'Viewer',question:data.question,active:true});try{localStorage.setItem('wt_database',JSON.stringify(db));}catch(e){}authMode='login';renderAuth();msg('Akun Viewer berhasil dibuat di server.');});};
+ window.registerAccount=function(e){e.preventDefault();msg('Pembuatan akun hanya dapat dilakukan oleh Owner melalui menu Pengaturan Akun.');};
  window.resetPassword=function(e){e.preventDefault();const f=new FormData(e.target),data={username:String(f.get('username')||''),answer:String(f.get('answer')||''),password:String(f.get('password')||'')};WTCloudGoogle.localReset(data,function(r){if(!r||!r.ok){msg(r&&r.error||'Reset password gagal.');return;}authMode='login';renderAuth();msg('Password berhasil direset. Silakan login kembali.');});};
  // Server-authoritative Owner account management; local db.accounts is only a display cache.
  function refreshServerAccounts(done){const token=localStorage.getItem(TOKEN_KEY)||'';WTCloudGoogle.localManage(token,'list',{},function(r){if(!r||!r.ok){if(done)done(r||{ok:false});return;}db.accounts=(r.accounts||[]).map(a=>({username:a.username,role:a.role,question:a.question||'',active:a.active!==false}));if(done)done(r);});}
