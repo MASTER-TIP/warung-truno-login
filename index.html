@@ -688,7 +688,7 @@ const formatPriceInput=n=>Number(n||0).toLocaleString('id-ID',{maximumFractionDi
 function parsePriceInput(value){let s=String(value??'').trim().replace(/\s/g,'');if(!s)return NaN;if(s.includes(',')){s=s.replace(/\./g,'').replace(',', '.')}else if(/^-?\d{1,3}(\.\d{3})+$/.test(s)){s=s.replace(/\./g,'')}return Number(s)}
 const dateISO=()=>new Date().toISOString().slice(0,10);
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
-const initial={products:seedProducts.map((p,i)=>({...p,id:uid()+i,stock:Number(p.stock)||0})),sales:[],purchases:[],variations:[],nuta:[],accounts:[{username:'owner',password:'Rahasia231114',role:'Owner',question:'Nama usaha Anda?',answer:'Warung Truno'}],settings:{name:'Warung Truno Database',logo:DEFAULT_LOGO,currency:'IDR'},currentUser:null};
+const initial={products:seedProducts.map((p,i)=>({...p,id:uid()+i,stock:Number(p.stock)||0})),sales:[],purchases:[],variations:[],nuta:[],accounts:[],settings:{name:'Warung Truno Database',logo:DEFAULT_LOGO,currency:'IDR'},currentUser:null};
 let db=loadDB(),page=(new URLSearchParams(location.search).get('wtpage') || (location.hash.match(/(?:^#|&)page=([^&]+)/)?.[1] ? decodeURIComponent(location.hash.match(/(?:^#|&)page=([^&]+)/)[1]) : 'dashboard')),authMode='login',editId=null,transactionType='sale';
 db.accounts ||= [];db.accounts.forEach(a=>{if(!['Owner','Admin','Viewer'].includes(a.role))a.role=a.username==='owner'?'Owner':'Viewer'});db.settings ||= {};
 db.settings.companyName ||= 'Warung Truno'; db.settings.variationPricing ||= {};
@@ -2612,14 +2612,9 @@ function deleteTransaction(type,id){if(!confirm('Hapus transaksi dan koreksi sto
    }
 
    window.addEventListener('message',onMessage);
-   // Migrasi akun melakukan hashing berulang untuk setiap akun. Beri waktu
-   // khusus hingga 5 menit; permintaan lain tetap memakai batas 30 detik.
-   const requestTimeout=action==='local_migrate'?300000:30000;
    timeoutId=setTimeout(function(){
-     finish({ok:false,error:action==='local_migrate'
-       ?'Proses migrasi belum memberikan balasan setelah 5 menit. Jangan ulangi migrasi sebelum memeriksa status akun di server.'
-       :'Server keamanan tidak memberikan balasan. Periksa URL Web App dan deployment Apps Script.'});
-   },requestTimeout);
+     finish({ok:false,error:'Server keamanan tidak memberikan balasan. Periksa URL Web App dan deployment Apps Script.'});
+   },30000);
 
    // Daftarkan browsing context iframe sebelum form diarahkan ke sana.
    document.body.appendChild(frame);
